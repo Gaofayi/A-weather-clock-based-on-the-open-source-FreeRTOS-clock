@@ -8,7 +8,7 @@ void rtc_init(void)
     RTC_StructInit(&RTC_InitStruct);
     RTC_Init(&RTC_InitStruct);
     
-    RCC_RTCCLKCmd(ENABLE);
+    RCC_RTCCLKCmd(ENABLE);  //RTC独立晶振
     RTC_WaitForSynchro();
 }
 

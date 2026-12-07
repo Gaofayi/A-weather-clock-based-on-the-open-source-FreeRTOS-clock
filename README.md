@@ -33,7 +33,7 @@
 | 实时时钟 | STM32 片内 RTC（外接 32.768KHz 晶振） |
 | 通信协议 | USART（AT 指令）、I2C、SPI |
 | 数据格式 | HTTP GET、JSON 解析（轻量级 strstr/sscanf） |
-| 开发环境 | Keil MDK 5 + STM32CubeMX |
+| 开发环境 | Keil MDK 5（ARM Compiler 6）+ ST 标准外设库 |
 
 ---
 
@@ -44,7 +44,7 @@
 ```mermaid
 graph LR
     API["心知天气 API（HTTPS）"] -->|HTTP GET| ESP["ESP32-C3（ESP-AT 固件）"]
-    ESP -->|"USART2 115200 · AT 指令与响应"| MCU["STM32F407ZGT6 + FreeRTOS"]
+    ESP -->|"USART2 115200 · AT 指令与响应"| MCU["STM32F407VET6 + FreeRTOS"]
     MCU -->|"SPI2 + DMA1 Stream4"| LCD["ST7789 240×320 LCD"]
     MCU -->|"I2C2 @100kHz"| AHT["AHT20 温湿度传感器"]
     MCU -->|"LSE 32.768kHz"| RTC["STM32 片内 RTC"]
@@ -212,6 +212,51 @@ SNTP、WiFi 状态、天气 HTTP 三个业务共用同一个单消费者工作�
 
 > AT 指令层目前仍是「发送后阻塞等待应答」的实现，进一步优化方向是将 AT 交互改造为事件驱动的状态机，从根本上消除阻塞等待。
 
+### 6. Bootloader 串口升级与 APP 跳转
+
+#### Flash 分区
+
+| 区域 | 起始地址 | 大小 | 说明 |
+|------|----------|------|------|
+| bootloader | `0x08000000` | 64KB（sector 0~3） | 引导区，只用 ST-Link 烧一次 |
+| app | `0x08010000` | 448KB（sector 4~7） | 业务固件，通过串口升级 |
+| 固件完整标志 | `0x0807FFFC` | 4 字节 | 写入 `0x5AA5C33C` 才允许跳转 APP |
+
+#### 串口帧格式
+
+- 请求帧：`5A A5 | 类型(1) | 包号(2) | 长度(2) | 数据(≤512) | CRC32(4)`
+- 类型：`01` 开始、`02` 数据、`03` 结束
+- 回复帧：`5A A5 | 状态(1) | 期望包号(2)`，状态 `K` 成功、`R` 重发、`E` 出错
+
+#### 升级流程
+
+1. 开始包携带「文件大小 + 整文件 CRC32」，板子先擦除 APP 区 4 个扇区；
+2. 数据包每包 512 字节，逐包 ACK；包号小于期望值视为重复包，只回 ACK 不重复写；大于期望值回 `R` 让上位机退回；
+3. 结束包校验整包 CRC32，通过后写入 `0x0807FFFC = 0x5AA5C33C`，再复位跳转；
+4. 升级中途断电不会变砖：重新上电后固件完整标志无效，会停留在引导区等待重新升级（已实测）。
+
+#### 进入升级模式的三条路径
+
+- APP 运行时串口发送 `upgrade` + 回车：APP 写 `RTC->BKP0R = 'BOOT'` 后软复位；
+- 上电/复位时按住按键 PB0；
+- 固件完整标志不等于 `0x5AA5C33C`（APP 被擦除或首次烧录）。
+
+#### APP 跳转
+
+跳转前关闭中断、关闭 SysTick、清 NVIC，重设 `SCB->VTOR = 0x08010000` 与 `MSP = *(0x08010000)`，再跳到 `*(0x08010004)`。
+
+> 踩坑记录：入口地址最初保存在栈上的局部变量里，`__set_MSP` 切栈后再从栈读取，读到的是新栈的未初始化数据，`BLX` 到非法地址触发 HardFault（CFSR=IACCVIOL）。改为全局变量保存入口地址后修复，并用 pyOCD 读取异常栈帧、结合反汇编定位，最后上电验证。
+
+#### 使用方法
+
+```
+# 1. bootloader 只用 ST-Link 烧一次（不要勾 Erase Full Chip）
+# 2. APP 通过串口升级（板子已在 bootloader 时加 --no-enter）
+python tools/upgrade_tool.py COM4 mdk/Objects/weather_clock.bin -v --no-enter
+```
+
+> 注意：用 ST-Link 直接烧 APP 不会写 `0x0807FFFC` 的完整标志，bootloader 不会跳转，必须通过串口升级写入。
+
 ---
 
 ## 🚀 快速开始（编译与烧录）
@@ -228,15 +273,21 @@ SNTP、WiFi 状态、天气 HTTP 三个业务共用同一个单消费者工作�
 
 ### 2. 打开工程
 
-使用 Keil MDK 5 打开 `Project/Weather.uvprojx`。
+使用 Keil MDK 5 打开 `mdk/stm32f407.uvprojx`。
 
 ### 3. 编译
 
 勾选 `Use MicroLIB`，点击 `Rebuild` 全编译。
 
-### 4. 烧录
+### 4. 烧录与升级
 
-使用 ST-Link 下载程序，打开串口助手（115200-8-N-1）查看调试日志。
+- **首次**：用 ST-Link 把 `bootloader/bootloader.uvprojx` 烧到 `0x08000000`（烧一次即可，不要勾 Erase Full Chip）；
+- **日常升级**：APP 编译生成的 `mdk/Objects/weather_clock.bin` 通过串口升级：
+  ```
+  python tools/upgrade_tool.py COM4 mdk/Objects/weather_clock.bin -v
+  ```
+  板子已在 bootloader 时加 `--no-enter`；
+- 打开串口助手（115200-8-N-1）可以查看 bootloader 与 APP 的日志。
 
 ---
 
@@ -265,19 +316,22 @@ SNTP、WiFi 状态、天气 HTTP 三个业务共用同一个单消费者工作�
 ## 📂 目录结构说明
 
 ```
-/Core        - HAL 库外设初始化及中断服务
-/ThirdLib    - FreeRTOS 源码
-/Project     - Keil 工程文件
-/Drivers     - ST7789/AHT20/ESP-AT 驱动
-/App         - 业务逻辑（定时器、工作队列、页面管理）
-/UI          - UI 消息队列与绘图封装
+/app          - 业务代码：main、board、定时器、工作队列、UI、WiFi、天气
+/app/page     - 各页面绘制（main_page / wifi_page / error_page 等）
+/driver       - 外设驱动：console、aht20、st7789、esp_at、rtc、tim_delay
+/firmware     - ST 标准外设库 + CMSIS
+/third_lib    - FreeRTOS 源码与移植层
+/mdk          - APP 的 Keil 工程（stm32f407.uvprojx）
+/bootloader   - 引导工程与串口升级实现
+/tools        - upgrade_tool.py 串口升级上位机
 ```
 
 ---
 
 ## 📝 待优化（Roadmap）
 
-- [ ] 解决单工作队列在 HTTP 阻塞场景下的队头阻塞问题（方案：独立任务或非阻塞状态机）
+- [x] 拆分独立 sensor 任务，解决 HTTP 阻塞导致的队头阻塞
+- [ ] 将 AT 指令交互改为事件驱动状态机
 - [ ] 增加 WiFi 运行时断线自动重连机制
 - [ ] 实现低功耗 Sleep 模式
 - [ ] 增加更多天气图标（动态雨滴/太阳）

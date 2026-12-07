@@ -354,8 +354,11 @@
 /*!< Uncomment the following line if you need to relocate your vector Table in
      Internal SRAM. */
 /* #define VECT_TAB_SRAM */
-#define VECT_TAB_OFFSET  0x00 /*!< Vector Table base offset field. 
-                                   This value must be a multiple of 0x200. */
+//app的向量表不在0x08000000，偏移量由工程里的宏传进来
+//bootloader工程不传这个宏，就是默认的0x00
+#ifndef VECT_TAB_OFFSET
+#define VECT_TAB_OFFSET  0x00 /*!< Vector Table base offset field. */
+#endif
 /******************************************************************************/
 
 /************************* PLL Parameters *************************************/

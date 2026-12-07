@@ -65,3 +65,18 @@ dkms.conf
 *.lnp
 *.htm
 *.scvd
+
+# 构建产物与本地文件
+*.bin
+*.log
+__pycache__/
+mdk/Objects/
+mdk/Listings/
+mdk/RTE/
+mdk/pyocd.yaml
+mdk/key.c
+flash_dump.txt
+disasm_boot.txt
+.trae-html-share-packages/
+hdu-repair-review/
+AGENTS.md

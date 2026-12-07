@@ -27,7 +27,7 @@ static void work_func(void *param)
 void workqueue_init(void)
 {
     work_msg_queue = xQueueCreate(16, sizeof(work_message_t));    //1、创建工作队列
-    configASSERT(work_msg_queue);  //断言
+    configASSERT(work_msg_queue);  //断言打印分配失败的文件名和行号
     xTaskCreate(work_func, "workqueue", 1024, NULL, 5, NULL);   //2、创建打工人任务（最关键的地方）
 }
 
